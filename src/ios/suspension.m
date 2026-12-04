@@ -46,7 +46,7 @@ bare_suspension_start(bare_suspension_t *suspension, int timeout) {
 
   NSTimeInterval remaining = app.backgroundTimeRemaining;
 
-  if (remaining == DBL_MAX) remaining = 30.0;
+  if (remaining == DBL_MAX) return timeout < 0 ? 30000 : timeout;
 
   remaining *= 1000;
 
