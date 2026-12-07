@@ -16,8 +16,9 @@ extern "C" {
 
 #define BARE_QUEUE_CAPACITY 1024 // Must be a power of two
 
-// A write refused by a full ring is retried once the ring is down to this many
-// messages, rather than as soon as one slot frees up.
+// A producer that filled the ring is woken once the ring is down to this many
+// messages. Woken as soon as one slot frees up, it would write one message and
+// block again, costing the consumer a wakeup per message.
 #define BARE_QUEUE_RESUME (BARE_QUEUE_CAPACITY - BARE_QUEUE_CAPACITY / 4)
 
 typedef struct bare_queue_s bare_queue_t;
@@ -48,7 +49,7 @@ typedef struct {
   bare_queue_message_t slots[BARE_QUEUE_CAPACITY];
   int head;     // Producer pushes here
   int tail;     // Consumer shifts from here
-  bool blocked; // A write was refused because the ring was full
+  bool blocked; // The ring has filled since the producer was last woken
 } bare_queue_ring_t;
 
 struct bare_queue_port_s {
@@ -87,10 +88,10 @@ void
 bare_queue_destroy(bare_queue_t *queue);
 
 // Opens the worklet (uv) end. `on_recv` fires on `loop` when this end has
-// something to do: data has arrived, the host has drained a ring that refused a
-// write down to `BARE_QUEUE_RESUME` so the blocked write can be retried, or the
-// host has ended. Wakes are coalesced, so
-// on each one read until `bare_queue_would_block` and retry any blocked write.
+// something to do: data has arrived, the host has drained a full ring down to
+// `BARE_QUEUE_RESUME` so a blocked write can be retried, or the host has ended.
+// Wakes are coalesced, so on each one read until `bare_queue_would_block` and
+// retry any blocked write.
 // It also fires once during this call if the host has already queued data.
 bare_queue_port_t *
 bare_queue_open_uv(bare_queue_t *queue, uv_loop_t *loop, bare_queue_cb on_recv, void *data);
