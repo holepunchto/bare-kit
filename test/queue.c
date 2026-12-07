@@ -18,6 +18,35 @@ on_recv_uv(bare_queue_port_t *port) {
   uv_received++;
 }
 
+// Writes until the ring is full, without a refused write, and returns how many
+// messages fit.
+static int
+fill(bare_queue_port_t *port) {
+  int n = 0;
+
+  while (bare_queue_writable(port)) {
+    int err = bare_queue_write(port, "x", 1);
+    assert(err == 1);
+
+    n++;
+  }
+
+  return n;
+}
+
+static void
+drain(bare_queue_port_t *port, int count) {
+  void *data;
+  size_t len;
+
+  for (int i = 0; i < count; i++) {
+    int err = bare_queue_read(port, &data, &len);
+    assert(err == bare_queue_ok && len == 1);
+
+    free(data);
+  }
+}
+
 int
 main() {
   int err;
@@ -223,28 +252,48 @@ main() {
   free(data);
 
   // Backpressure: fill the ring, then the next write blocks.
-  int n = 0;
-  while (bare_queue_write(uv, "x", 1) == 1)
-    n++;
+  int n = fill(uv);
   assert(n == BARE_QUEUE_CAPACITY - 1);
   err = bare_queue_write(uv, "x", 1);
   assert(err == bare_queue_would_block);
 
-  // Draining the full ring wakes the worklet so it can retry the blocked write.
+  // Draining wakes the worklet to retry the blocked write only once the ring is
+  // down to BARE_QUEUE_RESUME, and only once.
   uv_received = 0;
-  err = bare_queue_read(thread, &data, &len);
-  assert(err == bare_queue_ok && len == 1);
-  free(data);
-  n--;
+  drain(thread, n - BARE_QUEUE_RESUME - 1);
+  err = uv_run(loop, UV_RUN_NOWAIT);
+  assert(err >= 0);
+  assert(uv_received == 0);
+  drain(thread, 1);
+  err = uv_run(loop, UV_RUN_NOWAIT);
+  assert(err >= 0);
+  assert(uv_received == 1);
+  drain(thread, BARE_QUEUE_RESUME);
   err = uv_run(loop, UV_RUN_NOWAIT);
   assert(err >= 0);
   assert(uv_received == 1);
 
-  while (bare_queue_read(thread, &data, &len) == bare_queue_ok && len > 0) {
-    free(data);
-    n--;
-  }
-  assert(n == 0);
+  // The same holds host -> worklet.
+  n = fill(thread);
+  assert(n == BARE_QUEUE_CAPACITY - 1);
+  err = bare_queue_write(thread, "x", 1);
+  assert(err == bare_queue_would_block);
+
+  before = signaled;
+  drain(uv, n - BARE_QUEUE_RESUME - 1);
+  assert(signaled == before);
+  drain(uv, 1);
+  assert(signaled == before + 1);
+  drain(uv, BARE_QUEUE_RESUME);
+  assert(signaled == before + 1);
+
+  // A host that polls for room is woken too, though no write was refused.
+  n = fill(thread);
+  assert(n == BARE_QUEUE_CAPACITY - 1);
+
+  before = signaled;
+  drain(uv, n);
+  assert(signaled == before + 1);
 
   // Zero-length writes never enqueue, so they cannot be read as EOF.
   err = bare_queue_write(uv, "", 0);
