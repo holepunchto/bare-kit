@@ -18,6 +18,11 @@ bare_queue__ring_full(bare_queue_ring_t *ring) {
   return ((ring->head + 1) & BARE_QUEUE_MASK) == ring->tail;
 }
 
+static int
+bare_queue__ring_size(bare_queue_ring_t *ring) {
+  return (ring->head - ring->tail) & BARE_QUEUE_MASK;
+}
+
 static bool
 bare_queue__ring_push(bare_queue_ring_t *ring, void *base, size_t len) {
   if (bare_queue__ring_full(ring)) return false;
@@ -99,7 +104,9 @@ bare_queue_create(void) {
   if (queue == NULL) return NULL;
 
   queue->to_uv.head = queue->to_uv.tail = 0;
+  queue->to_uv.blocked = false;
   queue->to_thread.head = queue->to_thread.tail = 0;
+  queue->to_thread.blocked = false;
 
   queue->uv_state = bare_queue_state_idle;
   queue->thread_state = bare_queue_state_idle;
@@ -194,8 +201,10 @@ bare_queue_write(bare_queue_port_t *port, const void *data, size_t len) {
   int result = (int) len;
 
   if (*bare_queue__state(port) >= bare_queue_state_ended || bare_queue__peer_state(port) == bare_queue_state_closed) result = bare_queue_closed;
-  else if (!bare_queue__ring_push(ring, base, len)) result = bare_queue_would_block;
-  else if (was_empty) bare_queue__signal_peer(port);
+  else if (!bare_queue__ring_push(ring, base, len)) {
+    result = bare_queue_would_block;
+    ring->blocked = true;
+  } else if (was_empty) bare_queue__signal_peer(port);
 
   uv_mutex_unlock(&queue->lock);
 
@@ -212,15 +221,20 @@ bare_queue_read(bare_queue_port_t *port, void **data, size_t *len) {
 
   uv_mutex_lock(&queue->lock);
 
-  bool was_full = bare_queue__ring_full(ring);
-
   bare_queue_message_t message;
   bool shifted = bare_queue__ring_shift(ring, &message);
 
   bool peer_ended = bare_queue__peer_state(port) >= bare_queue_state_ended;
 
-  // Draining a full ring lets the peer producer retry a blocked write.
-  if (shifted && was_full) bare_queue__signal_peer(port);
+  // Draining the ring lets the peer producer retry a blocked write. Wait until
+  // a batch of slots is free: waking the producer for every slot would have it
+  // write one message and block again, costing this end a wakeup per message
+  // for as long as it is the slower one.
+  if (shifted && ring->blocked && bare_queue__ring_size(ring) <= BARE_QUEUE_RESUME) {
+    ring->blocked = false;
+
+    bare_queue__signal_peer(port);
+  }
 
   uv_mutex_unlock(&queue->lock);
 
