@@ -64,6 +64,7 @@ static size_t size = 256;
 
 static uint64_t received = 0; // uv thread only
 static uint64_t wakes = 0;    // uv thread only
+static uint64_t refused = 0;  // Host thread only
 
 #define LATENCY_BUCKETS 64
 
@@ -122,6 +123,8 @@ run_stream(bare_queue_port_t *port, const char *message, uint64_t deadline) {
     int written;
 
     while ((written = bare_queue_write(port, message, size)) == bare_queue_would_block) {
+      refused++;
+
       uv_sem_wait(&signaled);
     }
 
@@ -251,7 +254,7 @@ main(int argc, char **argv) {
   if (pingpong) {
     printf("%.0f round trips/s, p50 < %llu ns, p99 < %llu ns over %.2fs (%zu bytes)\n", sent / elapsed, (unsigned long long) percentile(sent, 0.5), (unsigned long long) percentile(sent, 0.99), elapsed, size);
   } else {
-    printf("%.0f messages/s, %.1f MB/s, %.1f messages per wake over %.2fs (%zu bytes)\n", sent / elapsed, sent * size / elapsed / 1e6, (double) received / wakes, elapsed, size);
+    printf("%.0f messages/s, %.1f MB/s, %.1f messages per wake, %.1f%% of writes refused over %.2fs (%zu bytes)\n", sent / elapsed, sent * size / elapsed / 1e6, (double) received / wakes, 100.0 * refused / (sent + refused), elapsed, size);
   }
 
   bare_queue_shutdown_uv(queue);

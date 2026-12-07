@@ -2,10 +2,13 @@ cmake_minimum_required(VERSION 3.25)
 
 # Standalone native benchmark of src/queue.c, independent of the Bare build:
 #
-#   cmake -S bench -B build/bench -DCMAKE_BUILD_TYPE=Release
-#   cmake --build build/bench
-#   build/bench/bench_queue stream
-#   build/bench/bench_queue pingpong
+#   cmake -S bench -B /tmp/bare-kit-bench -DCMAKE_BUILD_TYPE=Release
+#   cmake --build /tmp/bare-kit-bench
+#   /tmp/bare-kit-bench/bench_queue stream
+#   /tmp/bare-kit-bench/bench_queue pingpong
+#
+# Build outside the repository: the Makefile generator writes files ending in
+# .ts that `npm run lint` would otherwise pick up.
 
 project(bare_kit_bench C)
 
